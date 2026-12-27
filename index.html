@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trailplaner – Laufrouten mit wenig Asphalt</title>
+<meta name="description" content="Trailrunning-Routen mit möglichst wenig Asphalt planen und als GPX oder FIT herunterladen.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M2 8h20l8 8-8 8H2z' fill='%23ffcf00' stroke='%23191919' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="panel">
+  <header>
+    <h1 class="sign">Trailplaner</h1>
+  </header>
+
+  <form id="form" autocomplete="off">
+    <ol id="points" class="points"></ol>
+    <div class="row">
+      <button type="button" class="link" id="add">+ Zwischenziel</button>
+      <button type="button" class="link" id="reverse">Umkehren</button>
+      <button type="button" class="link" id="clear">Leeren</button>
+    </div>
+
+    <fieldset class="levels">
+      <legend>Asphalt vermeiden</legend>
+      <label><input type="radio" name="avoid" value="0.3"><span>Kaum<small>kürzer</small></span></label>
+      <label><input type="radio" name="avoid" value="1.5"><span>Mittel<small>ausgewogen</small></span></label>
+      <label><input type="radio" name="avoid" value="4" checked><span>Stark<small>mit Umwegen</small></span></label>
+    </fieldset>
+
+    <label class="sac">Schwierigkeit höchstens
+      <select id="sac">
+        <option value="1">T1 Wandern</option>
+        <option value="2">T2 Bergwandern</option>
+        <option value="3" selected>T3 anspruchsvoll</option>
+        <option value="4">T4 Alpinwandern</option>
+      </select>
+    </label>
+  </form>
+
+  <p id="status" class="status" role="status"></p>
+
+  <section id="empty" class="empty">
+    <p>Start und Ziel eingeben oder auf die Karte tippen.</p>
+    <button type="button" class="secondary" id="example">Beispiel: Kölliken Coop – Barmelweid</button>
+  </section>
+
+  <section id="result" hidden>
+    <dl class="stats">
+      <div><dt>Strecke</dt><dd id="dist"></dd></div>
+      <div><dt>Aufstieg</dt><dd id="up"></dd></div>
+      <div><dt>Abstieg</dt><dd id="down"></dd></div>
+    </dl>
+
+    <h2>Untergrund</h2>
+    <div id="bar" class="bar" aria-hidden="true"></div>
+    <ul id="legend" class="legend"></ul>
+
+    <h2>Höhenprofil</h2>
+    <div id="chart" class="chart"></div>
+
+    <h2>Herunterladen</h2>
+    <div class="downloads">
+      <button type="button" class="primary" id="gpx">GPX<small>Strava, Komoot, Garmin</small></button>
+      <button type="button" class="primary" id="fit">FIT<small>Garmin-Strecke</small></button>
+    </div>
+    <details>
+      <summary>So kommt die Route auf Uhr oder App</summary>
+      <dl class="help">
+        <dt>Garmin fēnix per Kabel</dt>
+        <dd>Uhr an den Computer anschliessen und die FIT-Datei in den Ordner <code>GARMIN/NewFiles</code> kopieren. Nach dem Trennen steht die Route in der Lauf-App unter Navigation → Strecken.</dd>
+        <dt>Garmin Connect</dt>
+        <dd>Auf connect.garmin.com unter Training → Strecken die GPX- oder FIT-Datei importieren und an die Uhr senden.</dd>
+        <dt>Strava</dt>
+        <dd>Auf strava.com unter Meine Routen eine neue Route anlegen und die GPX-Datei importieren.</dd>
+        <dt>Komoot</dt>
+        <dd>Auf komoot.com die GPX-Datei importieren und als geplante Tour speichern.</dd>
+      </dl>
+    </details>
+  </section>
+
+  <footer>
+    Wege und Untergrund stammen aus OpenStreetMap und können Lücken haben. Sperrungen und Verhältnisse vor dem Lauf prüfen.
+    Routing: <a href="https://brouter.de">BRouter</a>, Suche: <a href="https://photon.komoot.io">Photon</a>.
+  </footer>
+</main>
+<div id="map" class="map" aria-label="Karte"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
