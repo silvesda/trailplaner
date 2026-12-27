@@ -69,6 +69,39 @@ export async function search(query, near, signal) {
   return around.length ? [...around, ...direct] : direct.length ? direct : photon(bare, near, 6, signal);
 }
 
+// All ways a runner could use around the points, with their nodes. Each server limits the number of
+// requests, so there are spares (the second one only knows Switzerland), and the last network is kept.
+const NETWORK = [OVERPASS, 'https://overpass.osm.ch/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+let network = {};
+export async function loadWays(points, radius, signal) {
+  const around = `around:${Math.round(radius)},${points.map(p => `${p.lat.toFixed(4)},${p.lon.toFixed(4)}`).join(',')}`;
+  const query = `[out:json][timeout:25];way(${around})[highway~"^(path|bridleway|track|footway|steps|primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|cycleway|road|primary_link|secondary_link|tertiary_link)$"]`
+    + '[footway!~"^(sidewalk|crossing)$"][service!~"^(parking_aisle|driveway|drive-through)$"][area!=yes];out body qt;node(w);out skel qt;';
+  if (network.query === query) return network.elements;
+  const ctl = new AbortController(), stop = () => ctl.abort();
+  const late = setTimeout(stop, 40000);
+  signal.addEventListener('abort', stop);
+  const failed = [];
+  const ask = async (url, i) => {
+    // The next server starts when the one before has failed or has kept us waiting for 5 s.
+    if (i) await Promise.race([new Promise(done => setTimeout(done, 5000 * i)), Promise.all(failed.slice(0, i))]);
+    const { elements, remark } = await getJson(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal: ctl.signal });
+    if (!elements.length || remark) throw new Error('incomplete');
+    return elements;
+  };
+  try {
+    const elements = await Promise.any(NETWORK.map((url, i) => {
+      const answer = ask(url, i);
+      failed[i] = new Promise(done => answer.catch(done));
+      return answer;
+    }));
+    network = { query, elements };
+    return elements;
+  } catch {
+    signal.throwIfAborted();
+    throw new Error('Das Wegnetz liess sich nicht laden. Bitte in einer Minute nochmals versuchen.');
+  } finally { clearTimeout(late); signal.removeEventListener('abort', stop); stop(); }
+}
 export async function nameAt(lat, lon) {
   try {
     const { features } = await getJson(`${PHOTON}/reverse?lat=${lat}&lon=${lon}&lang=de`);

@@ -1,6 +1,6 @@
 import { search, nameAt, route, metres, prepare } from './services.js';
 import { toGpx, toFit } from './export.js';
-import { findLoop, routeLoop, heading } from './yenz.js';
+import { findLoop, routeLoop, pavedShare, PAVED_LIMIT } from './yenz.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -18,10 +18,12 @@ const EXAMPLE = [
 const blank = () => ({ name: '' });
 
 let points = [blank(), blank()];
-// Yenz, the round trip. vias: points of the loop on display, used: headings of the loops already shown.
+// Yenz, the round trip. target: optional place on the way; vias: points of the loop on display, target included;
+// used: point lists of the loops already shown.
 let loopMode = false;
-const loop = { start: blank(), vias: null, used: [] };
-const stops = () => loopMode ? [loop.start] : points;
+const loop = { start: blank(), target: blank(), vias: null, avoid: null, used: [] };
+const stops = () => loopMode ? [loop.start, loop.target] : points;
+const target = () => loop.target.lat == null ? null : loop.target;
 let current = null; // last computed route
 
 // --- Map ---
@@ -48,8 +50,8 @@ const pins = L.layerGroup().addTo(map);
 const line = L.featureGroup().addTo(map);
 const cursor = L.circleMarker([0, 0], { radius: 7, color: '#fff', weight: 2, fillColor: '#191919', fillOpacity: 1, interactive: false });
 
-const label = i => loopMode ? 'Y' : i === 0 ? 'A' : i === points.length - 1 ? 'B' : String(i);
-const role = i => i === 0 ? 'Start' : i === points.length - 1 ? 'Ziel' : `Zwischenziel ${i}`;
+const label = i => loopMode ? 'YZ'[i] : i === 0 ? 'A' : i === points.length - 1 ? 'B' : String(i);
+const role = i => i === 0 ? 'Start' : loopMode ? 'Ziel unterwegs' : i === points.length - 1 ? 'Ziel' : `Zwischenziel ${i}`;
 
 function drawPins() {
   pins.clearLayers();
@@ -85,7 +87,9 @@ map.on('click', ({ latlng }) => {
     onclick: () => { map.closePopup(); const p = blank(); action(p); setPoint(p, latlng.lat, latlng.lng); },
   });
   const start = choose('Start hier', p => { if (loopMode) loop.start = p; else points[0] = p; });
-  L.popup({ closeButton: false }).setLatLng(latlng).setContent(el('div', { className: 'menu' }, start, ...(loopMode ? [] : [
+  L.popup({ closeButton: false }).setLatLng(latlng).setContent(el('div', { className: 'menu' }, start, ...(loopMode ? [
+    choose('Ziel unterwegs hier', p => { loop.target = p; }),
+  ] : [
     choose('Zwischenziel hier', p => {
       p.lat = latlng.lat; p.lon = latlng.lng;
       insertVia(p);
@@ -99,8 +103,13 @@ map.on('click', ({ latlng }) => {
 function renderPoints() {
   $('points').replaceChildren(...stops().map((p, i) => {
     const tools = el('div', { className: 'tools' });
-    if (loopMode) tools.append(locateButton());
-    if (i) tools.append(el('button', {
+    if (loopMode) {
+      if (!i) tools.append(locateButton());
+      else if (p.name || p.draft) tools.append(el('button', {
+        type: 'button', textContent: '×', title: 'Entfernen', ariaLabel: 'Ziel unterwegs entfernen',
+        onclick: () => { loop.target = blank(); changed(); },
+      }));
+    } else if (i) tools.append(el('button', {
       type: 'button', textContent: '↑', title: 'Nach oben', ariaLabel: `${role(i)} nach oben verschieben`,
       onclick: () => { [points[i - 1], points[i]] = [points[i], points[i - 1]]; changed(); },
     }));
@@ -108,7 +117,7 @@ function renderPoints() {
       type: 'button', textContent: '×', title: 'Entfernen', ariaLabel: `${role(i)} entfernen`,
       onclick: () => { points.splice(i, 1); changed(); },
     }));
-    const input = el('input', { type: 'text', value: p.name || p.draft || '', placeholder: loopMode ? 'Mein Standort' : role(i), ariaLabel: role(i), enterKeyHint: 'search' });
+    const input = el('input', { type: 'text', value: p.name || p.draft || '', placeholder: !loopMode ? role(i) : i ? 'Ziel unterwegs (freiwillig)' : 'Mein Standort', ariaLabel: role(i), enterKeyHint: 'search' });
     const row = el('li', { className: 'point' }, el('span', { className: 'badge', textContent: label(i) }), input, tools);
     combobox(row, input, p, i);
     return row;
@@ -214,11 +223,10 @@ async function changed(fit = false) {
   const slow = setTimeout(() => status('Route wird berechnet … Der Routing-Dienst ist gerade langsam.'), 8000);
   signal.addEventListener('abort', () => clearTimeout(slow));
   try {
-    const avoid = document.querySelector('[name=avoid]:checked').value;
-    const found = await route(set, { avoid, sac: $('sac').value }, signal);
+    const found = settings().strict ? await leastAsphalt(set, signal) : await route(set, settings(), signal);
     if (signal.aborted) return;
     current = { ...found, name: routeName(set) };
-    status(); showRoute(fit);
+    asphaltNote(found, 'Route'); showRoute(fit);
   } catch (err) {
     if (signal.aborted) return;
     current = null; line.clearLayers(); cursor.remove(); $('result').hidden = true;
@@ -226,6 +234,29 @@ async function changed(fit = false) {
   } finally {
     clearTimeout(slow);
   }
+}
+
+// "Maximal" from A to B: the shortest route under the limit, or else the one with the lowest share.
+async function leastAsphalt(set, signal) {
+  const all = await Promise.allSettled([12, 30, 80].map(avoid => route(set, { ...settings(), avoid }, signal)));
+  const found = all.filter(r => r.status === 'fulfilled').map(r => r.value);
+  if (!found.length) throw all[0].reason;
+  const fine = found.filter(r => pavedShare(r) < PAVED_LIMIT);
+  return fine.length ? fine.reduce((a, b) => b.distance < a.distance ? b : a)
+    : found.reduce((a, b) => pavedShare(b) < pavedShare(a) ? b : a);
+}
+
+// Says so if "Maximal" could not keep its promise, or only because the surface of some ways is unknown.
+function asphaltNote(track, what, more = '') {
+  const share = pavedShare(track), open = track.surfaces.unknown;
+  if (settings().strict && share >= PAVED_LIMIT) {
+    const total = track.surfaces.trail + track.surfaces.paved + open;
+    // Longer loops mostly add natural ways, so a bit more than the plain ratio should do.
+    const tip = loopMode ? `Starte am Ortsrand oder wähle etwa ${nf(Math.ceil(share * total / 1000 / PAVED_LIMIT * 1.1))} km.` : 'Ein Start oder Ziel am Ortsrand hilft oft.';
+    status(`${more} Unter 5 % Asphalt habe ich nichts gefunden: Diese ${what} hat ${nf(Math.max(share * 100, 5), 1)} % (${nf(share * total / 1000, 1)} km). ${tip}`.trim(), true);
+  } else if (settings().strict && share + open / track.points[track.points.length - 1].dist >= PAVED_LIMIT) {
+    status(`${more} Bei ${nf(open / 1000, 1)} km ist der Belag unklar, dort kann zusätzlich Asphalt sein.`.trim());
+  } else status(more);
 }
 const failText = err => err instanceof TypeError ? 'Der Routing-Dienst ist nicht erreichbar. Prüfe die Internetverbindung.' : err.message;
 
@@ -266,8 +297,8 @@ function showRoute(fit) {
 
 // --- Yenz: round trip from the current position ---
 
-const settings = () => ({ avoid: document.querySelector('[name=avoid]:checked').value, sac: $('sac').value });
-const loopName = track => `Yenz ${town(loop.start)} ${nf(track.distance / 1000, 1)} km`;
+const settings = () => ({ strict: $('strict').checked, avoid: $('strict').checked ? 80 : 4, sac: $('sac').value });
+const loopName = track => `Yenz ${town(loop.start)}${target() ? ` via ${town(loop.target)}` : ''} ${nf(track.distance / 1000, 1)} km`;
 // NaN if the text is not a number; null if the field is empty.
 const wish = id => $(id).validity.badInput ? NaN : $(id).value === '' ? null : Number($(id).value);
 
@@ -327,9 +358,10 @@ async function searchLoop() {
   if (!(km >= 2 && km <= 50)) { status('Bitte eine Distanz von 2 bis 50 km eingeben.', true); return $('km').focus(); }
   if (hm != null && !(hm >= 0 && hm <= 5000)) { status('Bitte einen Aufstieg von 0 bis 5000 m eingeben oder das Feld leer lassen.', true); return $('hm').focus(); }
   if (loop.start.lat == null) {
-    if ($('points').querySelector('input').value.trim()) return status('Start: Bitte einen Vorschlag aus der Liste wählen.', true);
+    if (loop.start.draft?.trim()) return status('Start: Bitte einen Vorschlag aus der Liste wählen.', true);
     if (!await locate()) return;
   }
+  if (!target() && loop.target.draft?.trim()) return status('Ziel unterwegs: Bitte einen Vorschlag aus der Liste wählen oder das Feld leeren.', true);
 
   const { signal } = running = new AbortController();
   $('empty').hidden = true; $('result').classList.add('stale'); goButton(true);
@@ -341,20 +373,23 @@ async function searchLoop() {
     ? ` Bisher: ${nf(shown.track.distance / 1000, 1)} km, ${nf(shown.track.ascent)} m.` : ''}`);
   progress();
   const show = found => {
-    shown = found; loop.vias = found.vias;
+    shown = found; loop.vias = found.vias; loop.avoid = found.avoid;
     current = { ...found.track, name: loopName(found.track) };
     showRoute(true); $('result').classList.add('stale'); progress();
   };
   const settle = () => { // keep what is on display, also after a stop
     $('result').classList.remove('stale');
-    if (shown) loop.used = [...loop.used, heading(loop.start, loop.vias)].slice(-4);
+    if (shown) loop.used = [...loop.used, current.points].slice(-3);
     saveHash(); goButton();
   };
   signal.addEventListener('abort', () => { if (signal.reason === 'stop') { settle(); status(); if (!current) noRoute(); } });
   try {
-    const best = await findLoop(loop.start, { distance: km * 1000, ascent: hm }, settings(), loop.used, signal, show);
+    const best = await findLoop(loop.start, { distance: km * 1000, ascent: hm, target: target() }, settings(), loop.used, signal, show);
     settle();
-    status(best.good ? '' : `Das ist die beste gefundene Runde für ${wanted}. Eine andere Runde oder andere Werte passen vielleicht besser.`);
+    const off = Math.abs(best.track.distance / 1000 - km) > km * 0.07 || (hm != null && Math.abs(best.track.ascent - hm) > Math.max(50, hm * 0.12));
+    asphaltNote(best.track, 'Runde', best.tooFar
+      ? `Bis ${loop.target.name} und zurück sind es mit dieser Asphalt-Einstellung ${nf(best.track.distance / 1000, 1)} km, mehr als die gewünschten ${nf(km, km % 1 ? 1 : 0)} km.`
+      : off && !(settings().strict && pavedShare(best.track) >= PAVED_LIMIT) ? `Das ist die beste gefundene Runde für ${wanted}. Eine andere Runde oder andere Werte passen vielleicht besser.` : '');
   } catch (err) {
     if (signal.aborted) return;
     if (current) settle(); else noRoute();
@@ -371,11 +406,11 @@ async function restoreLoop(vias) {
   $('empty').hidden = true; goButton(true); status('Runde wird geladen …');
   signal.addEventListener('abort', () => { if (signal.reason === 'stop') loopChanged(true); });
   try {
-    const track = await routeLoop(loop.start, vias, settings(), signal);
+    const track = await routeLoop(loop.start, vias, target(), { ...settings(), avoid: loop.avoid ?? settings().avoid }, signal);
     signal.throwIfAborted();
     current = { ...track, name: loopName(track) };
-    loop.used = [heading(loop.start, vias)];
-    running = null; status(); goButton(); showRoute(true);
+    loop.used = [track.points];
+    running = null; asphaltNote(track, 'Runde'); goButton(); showRoute(true);
   } catch (err) {
     if (signal.aborted) return;
     loopChanged(true); status(failText(err), true);
@@ -388,7 +423,7 @@ function setMode(on) {
   $('abTools').hidden = $('example').hidden = on;
   $('yenzTools').hidden = $('go').hidden = !on;
   $('hint').textContent = on
-    ? 'Yenz sucht eine Runde, die am Start wieder endet. Ohne Eingabe startet sie an deinem Standort; der Browser fragt dafür um Erlaubnis.'
+    ? 'Yenz sucht eine Runde, die am Start wieder endet. Ohne Eingabe startet sie an deinem Standort; der Browser fragt dafür um Erlaubnis. Ein Ziel unterwegs liegt auf der Runde oder ist der Umkehrpunkt, wenn die Distanz nur knapp reicht.'
     : 'Start und Ziel eingeben oder auf die Karte tippen.';
 }
 
@@ -492,7 +527,7 @@ $('reverse').onclick = () => { points.reverse(); changed(); };
 $('clear').onclick = () => { points = [blank(), blank()]; changed(); };
 $('example').onclick = () => { points = EXAMPLE.map(p => ({ ...p })); changed(true); };
 $('sac').onchange = () => changed();
-document.querySelectorAll('[name=avoid]').forEach(r => { r.onchange = () => changed(); });
+$('strict').onchange = () => changed();
 
 function saveHash() {
   const q = new URLSearchParams();
@@ -503,23 +538,28 @@ function saveHash() {
       q.append('p', `${at(loop.start)},${loop.start.name}`);
       for (const v of loop.vias ?? []) q.append('v', at(v));
     }
-    q.set('a', settings().avoid); q.set('t', settings().sac);
+    if (target()) {
+      q.set('z', `${at(loop.target)},${loop.target.name}`);
+    }
+    q.set('a', settings().strict ? 'max' : 'normal'); q.set('t', settings().sac);
+    if (loop.vias && loop.avoid && loop.avoid !== settings().avoid) q.set('g', loop.avoid);
     return history.replaceState(null, '', `#${q}`);
   }
   for (const p of points) if (p.lat != null) q.append('p', `${p.lat.toFixed(6)},${p.lon.toFixed(6)},${p.name}`);
-  if (q.size) { q.set('a', document.querySelector('[name=avoid]:checked').value); q.set('t', $('sac').value); }
+  if (q.size) { q.set('a', settings().strict ? 'max' : 'normal'); q.set('t', $('sac').value); }
   history.replaceState(null, '', q.size ? `#${q}` : location.pathname + location.search);
 }
 
 function loadHash() {
   const q = new URLSearchParams(location.hash.slice(1));
-  const saved = q.getAll('p').map(s => {
+  const places = key => q.getAll(key).map(s => {
     const [lat, lon, ...name] = s.split(',');
     return { lat: Number(lat), lon: Number(lon), name: name.join(',') || `${lat}, ${lon}` };
   }).filter(p => Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180);
+  const saved = places('p');
   setMode(q.has('yenz'));
   if (!saved.length && !loopMode) return renderPoints();
-  for (const r of document.querySelectorAll('[name=avoid]')) if (r.value === q.get('a')) r.checked = true;
+  if (q.has('a')) $('strict').checked = q.get('a') === 'max';
   if ([...$('sac').options].some(o => o.value === q.get('t'))) $('sac').value = q.get('t');
   if (!loopMode) {
     points = saved.length > 1 ? saved : [saved[0], blank()];
@@ -527,9 +567,11 @@ function loadHash() {
   }
   $('km').value = q.get('yenz'); $('hm').value = q.get('hm') ?? '';
   loop.start = saved[0] ?? blank();
+  loop.target = places('z')[0] ?? blank();
   const vias = q.getAll('v').map(s => { const [lat, lon] = s.split(',').map(Number); return { lat, lon }; })
     .filter(v => Math.abs(v.lat) <= 90 && Math.abs(v.lon) <= 180);
   loopChanged(true);
+  loop.avoid = Number(q.get('g')) || null;
   if (saved.length && vias.length) { restoreLoop(vias); saveHash(); }
 }
 prepare();

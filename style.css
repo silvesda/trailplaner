@@ -78,7 +78,7 @@ button { cursor: pointer; }
   border: 1px solid var(--axis); border-radius: 6px;
   text-overflow: ellipsis;
 }
-.tools { display: flex; }
+.tools { display: flex; min-width: 30px; }
 .tools button {
   width: 30px; height: 42px; padding: 0;
   border: 0; border-radius: 6px; background: none; color: var(--ink-2); font-size: 17px;
@@ -113,6 +113,23 @@ button { cursor: pointer; }
 .levels input:checked + span { background: var(--sign); color: var(--sign-ink); font-weight: 650; }
 .levels input:checked + span small { color: var(--sign-ink); font-weight: 400; }
 .levels input:focus-visible + span { outline: 2px solid var(--trail); outline-offset: 2px; }
+.cap { display: block; margin-bottom: 6px; font-weight: 650; }
+.switch { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 14px; cursor: pointer; }
+.switch span { color: var(--ink-2); }
+.switch span:first-child { text-align: right; }
+.switch small { display: block; font-size: 13px; font-weight: 400; }
+.switch:has(input:not(:checked)) span:first-child, .switch:has(input:checked) span:last-child { color: var(--ink); font-weight: 650; }
+.switch input {
+  appearance: none; position: relative; width: 54px; height: 30px; margin: 0; cursor: pointer;
+  background: var(--page); border: 1px solid var(--axis); border-radius: 15px;
+}
+.switch input::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px;
+  background: var(--sign); border: 1.5px solid #191919; border-radius: 50%; transition: transform .15s;
+}
+.switch input:checked { background: var(--trail); }
+.switch input:checked::after { transform: translateX(24px); }
+@media (prefers-reduced-motion: reduce) { .switch input::after { transition: none; } }
 .sac { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
 .sac select { height: 38px; padding: 0 8px; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; }
 

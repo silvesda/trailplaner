@@ -33,12 +33,14 @@
       <label>Aufstieg<span class="unit"><input id="hm" type="number" inputmode="numeric" min="0" max="5000" step="any" placeholder="egal"><i>m</i></span></label>
     </div>
 
-    <fieldset class="levels">
-      <legend>Asphalt vermeiden</legend>
-      <label><input type="radio" name="avoid" value="0.3"><span>Kaum<small>kürzer</small></span></label>
-      <label><input type="radio" name="avoid" value="1.5"><span>Mittel<small>ausgewogen</small></span></label>
-      <label><input type="radio" name="avoid" value="4" checked><span>Stark<small>mit Umwegen</small></span></label>
-    </fieldset>
+    <div class="avoid">
+      <span class="cap" id="avoidCap">Asphalt vermeiden</span>
+      <label class="switch">
+        <span>Normal<small>mit Umwegen</small></span>
+        <input type="checkbox" role="switch" id="strict" aria-label="Asphalt maximal vermeiden, unter 5 %">
+        <span>Maximal<small>unter 5 %</small></span>
+      </label>
+    </div>
 
     <label class="sac">Schwierigkeit höchstens
       <select id="sac">
