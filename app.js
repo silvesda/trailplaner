@@ -1,5 +1,6 @@
 import { search, nameAt, route, metres, prepare } from './services.js';
 import { toGpx, toFit } from './export.js';
+import { findLoop, routeLoop, heading } from './yenz.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -17,6 +18,10 @@ const EXAMPLE = [
 const blank = () => ({ name: '' });
 
 let points = [blank(), blank()];
+// Yenz, the round trip. vias: points of the loop on display, used: headings of the loops already shown.
+let loopMode = false;
+const loop = { start: blank(), vias: null, used: [] };
+const stops = () => loopMode ? [loop.start] : points;
 let current = null; // last computed route
 
 // --- Map ---
@@ -43,12 +48,12 @@ const pins = L.layerGroup().addTo(map);
 const line = L.featureGroup().addTo(map);
 const cursor = L.circleMarker([0, 0], { radius: 7, color: '#fff', weight: 2, fillColor: '#191919', fillOpacity: 1, interactive: false });
 
-const label = i => i === 0 ? 'A' : i === points.length - 1 ? 'B' : String(i);
+const label = i => loopMode ? 'Y' : i === 0 ? 'A' : i === points.length - 1 ? 'B' : String(i);
 const role = i => i === 0 ? 'Start' : i === points.length - 1 ? 'Ziel' : `Zwischenziel ${i}`;
 
 function drawPins() {
   pins.clearLayers();
-  points.forEach((p, i) => {
+  stops().forEach((p, i) => {
     if (p.lat == null) return;
     const icon = L.divIcon({ className: 'pin', html: `<span class="badge">${label(i)}</span>`, iconSize: [26, 26] });
     L.marker([p.lat, p.lon], { icon, draggable: true, title: `${role(i)}: ${p.name}`, alt: role(i) })
@@ -79,30 +84,31 @@ map.on('click', ({ latlng }) => {
     type: 'button', textContent: text,
     onclick: () => { map.closePopup(); const p = blank(); action(p); setPoint(p, latlng.lat, latlng.lng); },
   });
-  L.popup({ closeButton: false }).setLatLng(latlng).setContent(el('div', { className: 'menu' },
-    choose('Start hier', p => { points[0] = p; }),
+  const start = choose('Start hier', p => { if (loopMode) loop.start = p; else points[0] = p; });
+  L.popup({ closeButton: false }).setLatLng(latlng).setContent(el('div', { className: 'menu' }, start, ...(loopMode ? [] : [
     choose('Zwischenziel hier', p => {
       p.lat = latlng.lat; p.lon = latlng.lng;
       insertVia(p);
     }),
     choose('Ziel hier', p => { points[points.length - 1] = p; }),
-  )).openOn(map);
+  ]))).openOn(map);
 });
 
 // --- Waypoint inputs ---
 
 function renderPoints() {
-  $('points').replaceChildren(...points.map((p, i) => {
+  $('points').replaceChildren(...stops().map((p, i) => {
     const tools = el('div', { className: 'tools' });
+    if (loopMode) tools.append(locateButton());
     if (i) tools.append(el('button', {
       type: 'button', textContent: '↑', title: 'Nach oben', ariaLabel: `${role(i)} nach oben verschieben`,
       onclick: () => { [points[i - 1], points[i]] = [points[i], points[i - 1]]; changed(); },
     }));
-    if (points.length > 2) tools.append(el('button', {
+    if (!loopMode && points.length > 2) tools.append(el('button', {
       type: 'button', textContent: '×', title: 'Entfernen', ariaLabel: `${role(i)} entfernen`,
       onclick: () => { points.splice(i, 1); changed(); },
     }));
-    const input = el('input', { type: 'text', value: p.name || p.draft || '', placeholder: role(i), ariaLabel: role(i), enterKeyHint: 'search' });
+    const input = el('input', { type: 'text', value: p.name || p.draft || '', placeholder: loopMode ? 'Mein Standort' : role(i), ariaLabel: role(i), enterKeyHint: 'search' });
     const row = el('li', { className: 'point' }, el('span', { className: 'badge', textContent: label(i) }), input, tools);
     combobox(row, input, p, i);
     return row;
@@ -187,14 +193,19 @@ function status(text = '', error = false) {
   $('status').classList.toggle('error', error);
 }
 
+function noRoute() {
+  current = null; line.clearLayers(); cursor.remove();
+  $('result').hidden = true; $('empty').hidden = false; status();
+}
+
 let running;
 async function changed(fit = false) {
+  if (loopMode) return loopChanged(fit);
   renderPoints(); drawPins(); saveHash();
   running?.abort();
   const set = points.filter(p => p.lat != null);
   if (set.length < 2) {
-    current = null; line.clearLayers(); cursor.remove();
-    $('result').hidden = true; $('empty').hidden = false; status();
+    noRoute();
     if (fit && set.length) map.setView([set[0].lat, set[0].lon], 14);
     return;
   }
@@ -211,15 +222,16 @@ async function changed(fit = false) {
   } catch (err) {
     if (signal.aborted) return;
     current = null; line.clearLayers(); cursor.remove(); $('result').hidden = true;
-    status(err instanceof TypeError ? 'Der Routing-Dienst ist nicht erreichbar. Prüfe die Internetverbindung.' : err.message, true);
+    status(failText(err), true);
   } finally {
     clearTimeout(slow);
   }
 }
+const failText = err => err instanceof TypeError ? 'Der Routing-Dienst ist nicht erreichbar. Prüfe die Internetverbindung.' : err.message;
 
 // "Coop, Kölliken" → "Kölliken", so that watch and app show the places.
+const town = p => /^-?\d/.test(p.name) ? 'Kartenpunkt' : p.name.split(',').pop().trim().replace(/^Parkplatz /, '');
 function routeName(set) {
-  const town = p => /^-?\d/.test(p.name) ? 'Kartenpunkt' : p.name.split(',').pop().trim().replace(/^Parkplatz /, '');
   return `Trail ${town(set[0])} – ${town(set[set.length - 1])}`;
 }
 
@@ -250,6 +262,134 @@ function showRoute(fit) {
 
   $('result').hidden = false; $('result').classList.remove('stale');
   drawChart();
+}
+
+// --- Yenz: round trip from the current position ---
+
+const settings = () => ({ avoid: document.querySelector('[name=avoid]:checked').value, sac: $('sac').value });
+const loopName = track => `Yenz ${town(loop.start)} ${nf(track.distance / 1000, 1)} km`;
+// NaN if the text is not a number; null if the field is empty.
+const wish = id => $(id).validity.badInput ? NaN : $(id).value === '' ? null : Number($(id).value);
+
+function goButton(searching = false) {
+  $('go').textContent = searching ? 'Suche stoppen' : loop.vias ? 'Andere Runde suchen' : 'Yenz starten';
+  $('go').classList.toggle('stop', searching);
+}
+
+// Start, wishes or options are different now: the loop on display no longer belongs to them.
+function loopChanged(fit = false) {
+  running?.abort(); running = null;
+  loop.vias = null; loop.used = [];
+  renderPoints(); drawPins(); saveHash(); noRoute(); goButton();
+  if (fit && loop.start.lat != null) map.setView([loop.start.lat, loop.start.lon], 14);
+}
+
+function position() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error('Dieser Browser kennt keine Standortabfrage. Gib den Start ein oder tippe ihn auf der Karte an.'));
+    navigator.geolocation.getCurrentPosition(resolve, err => reject(new Error(err.code === 1
+      ? 'Der Standort ist für diese Website gesperrt. Erlaube ihn in den Browser-Einstellungen, gib den Start ein oder tippe ihn auf der Karte an.'
+      : 'Der Standort liess sich nicht bestimmen. Gib den Start ein oder tippe ihn auf der Karte an.')),
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+  });
+}
+
+// Fills the start with the current position. Resolves to false if that failed or was cancelled.
+async function locate() {
+  loopChanged();
+  const { signal } = running = new AbortController();
+  goButton(true); status('Standort wird abgefragt …');
+  try {
+    const { coords } = await position();
+    if (signal.aborted) return false;
+    loop.start = { lat: coords.latitude, lon: coords.longitude, name: 'Mein Standort' };
+    loopChanged(true);
+    if (coords.accuracy > 200) status(`Der Standort ist nur auf ${nf(coords.accuracy)} m genau. Bei Bedarf den Punkt auf der Karte verschieben.`);
+    const p = loop.start, name = await nameAt(p.lat, p.lon);
+    if (loop.start !== p) return false;
+    if (!/^-?\d/.test(name)) p.name = name;
+    renderPoints(); drawPins(); saveHash();
+    return true;
+  } catch (err) {
+    if (!signal.aborted) { running = null; goButton(); status(err.message, true); }
+    return false;
+  }
+}
+
+function locateButton() {
+  const button = el('button', { type: 'button', title: 'Mein Standort', ariaLabel: 'Start auf meinen Standort setzen', onclick: locate });
+  button.innerHTML = '<svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="5.5"/><circle cx="10" cy="10" r="1.8" fill="currentColor"/><path d="M10 1v3.5M10 15.5V19M1 10h3.5M15.5 10H19"/></svg>';
+  return button;
+}
+
+async function searchLoop() {
+  const km = wish('km'), hm = wish('hm');
+  if (!(km >= 2 && km <= 50)) { status('Bitte eine Distanz von 2 bis 50 km eingeben.', true); return $('km').focus(); }
+  if (hm != null && !(hm >= 0 && hm <= 5000)) { status('Bitte einen Aufstieg von 0 bis 5000 m eingeben oder das Feld leer lassen.', true); return $('hm').focus(); }
+  if (loop.start.lat == null) {
+    if ($('points').querySelector('input').value.trim()) return status('Start: Bitte einen Vorschlag aus der Liste wählen.', true);
+    if (!await locate()) return;
+  }
+
+  const { signal } = running = new AbortController();
+  $('empty').hidden = true; $('result').classList.add('stale'); goButton(true);
+  // On a phone the result would appear below the screen.
+  if (matchMedia('(max-width: 800px)').matches) $('go').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const wanted = `${nf(km, km % 1 ? 1 : 0)} km${hm == null ? '' : ` und ${nf(hm)} m Aufstieg`}`;
+  let shown = null;
+  const progress = () => status(`Yenz sucht eine Runde mit ${wanted}. Das dauert meist unter einer Minute.${shown
+    ? ` Bisher: ${nf(shown.track.distance / 1000, 1)} km, ${nf(shown.track.ascent)} m.` : ''}`);
+  progress();
+  const show = found => {
+    shown = found; loop.vias = found.vias;
+    current = { ...found.track, name: loopName(found.track) };
+    showRoute(true); $('result').classList.add('stale'); progress();
+  };
+  const settle = () => { // keep what is on display, also after a stop
+    $('result').classList.remove('stale');
+    if (shown) loop.used = [...loop.used, heading(loop.start, loop.vias)].slice(-4);
+    saveHash(); goButton();
+  };
+  signal.addEventListener('abort', () => { if (signal.reason === 'stop') { settle(); status(); if (!current) noRoute(); } });
+  try {
+    const best = await findLoop(loop.start, { distance: km * 1000, ascent: hm }, settings(), loop.used, signal, show);
+    settle();
+    status(best.good ? '' : `Das ist die beste gefundene Runde für ${wanted}. Eine andere Runde oder andere Werte passen vielleicht besser.`);
+  } catch (err) {
+    if (signal.aborted) return;
+    if (current) settle(); else noRoute();
+    goButton(); status(failText(err), true);
+  } finally {
+    if (running?.signal === signal) running = null;
+  }
+}
+
+// Shows the loop of a shared link again, without a new search.
+async function restoreLoop(vias) {
+  loop.vias = vias;
+  const { signal } = running = new AbortController();
+  $('empty').hidden = true; goButton(true); status('Runde wird geladen …');
+  signal.addEventListener('abort', () => { if (signal.reason === 'stop') loopChanged(true); });
+  try {
+    const track = await routeLoop(loop.start, vias, settings(), signal);
+    signal.throwIfAborted();
+    current = { ...track, name: loopName(track) };
+    loop.used = [heading(loop.start, vias)];
+    running = null; status(); goButton(); showRoute(true);
+  } catch (err) {
+    if (signal.aborted) return;
+    loopChanged(true); status(failText(err), true);
+  }
+}
+
+function setMode(on) {
+  loopMode = on;
+  document.querySelector(`[name=mode][value=${on ? 'yenz' : 'ab'}]`).checked = true;
+  $('abTools').hidden = $('example').hidden = on;
+  $('yenzTools').hidden = $('go').hidden = !on;
+  $('hint').textContent = on
+    ? 'Yenz sucht eine Runde, die am Start wieder endet. Ohne Eingabe startet sie an deinem Standort; der Browser fragt dafür um Erlaubnis.'
+    : 'Start und Ziel eingeben oder auf die Karte tippen.';
 }
 
 // --- Elevation profile ---
@@ -335,7 +475,14 @@ $('fit').onclick = () => download(toFit(current), 'fit', 'application/octet-stre
 
 // --- Controls and shareable link ---
 
-$('form').onsubmit = e => e.preventDefault();
+$('form').noValidate = true; // the messages appear in the status line instead
+$('form').onsubmit = e => {
+  e.preventDefault();
+  if (!loopMode) return;
+  if (running) { const r = running; running = null; r.abort('stop'); goButton(); } else searchLoop();
+};
+document.querySelectorAll('[name=mode]').forEach(r => { r.onchange = () => { running?.abort(); setMode(r.value === 'yenz'); changed(true); }; });
+$('km').oninput = $('hm').oninput = () => { if (loop.vias || running) loopChanged(); else saveHash(); };
 $('add').onclick = () => {
   points.splice(points.length - 1, 0, blank());
   renderPoints(); drawPins();
@@ -349,6 +496,16 @@ document.querySelectorAll('[name=avoid]').forEach(r => { r.onchange = () => chan
 
 function saveHash() {
   const q = new URLSearchParams();
+  if (loopMode) {
+    q.set('yenz', $('km').value); q.set('hm', $('hm').value);
+    const at = p => `${p.lat.toFixed(6)},${p.lon.toFixed(6)}`;
+    if (loop.start.lat != null) {
+      q.append('p', `${at(loop.start)},${loop.start.name}`);
+      for (const v of loop.vias ?? []) q.append('v', at(v));
+    }
+    q.set('a', settings().avoid); q.set('t', settings().sac);
+    return history.replaceState(null, '', `#${q}`);
+  }
   for (const p of points) if (p.lat != null) q.append('p', `${p.lat.toFixed(6)},${p.lon.toFixed(6)},${p.name}`);
   if (q.size) { q.set('a', document.querySelector('[name=avoid]:checked').value); q.set('t', $('sac').value); }
   history.replaceState(null, '', q.size ? `#${q}` : location.pathname + location.search);
@@ -360,11 +517,20 @@ function loadHash() {
     const [lat, lon, ...name] = s.split(',');
     return { lat: Number(lat), lon: Number(lon), name: name.join(',') || `${lat}, ${lon}` };
   }).filter(p => Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180);
-  if (!saved.length) return renderPoints();
-  points = saved.length > 1 ? saved : [saved[0], blank()];
+  setMode(q.has('yenz'));
+  if (!saved.length && !loopMode) return renderPoints();
   for (const r of document.querySelectorAll('[name=avoid]')) if (r.value === q.get('a')) r.checked = true;
   if ([...$('sac').options].some(o => o.value === q.get('t'))) $('sac').value = q.get('t');
-  changed(true);
+  if (!loopMode) {
+    points = saved.length > 1 ? saved : [saved[0], blank()];
+    return changed(true);
+  }
+  $('km').value = q.get('yenz'); $('hm').value = q.get('hm') ?? '';
+  loop.start = saved[0] ?? blank();
+  const vias = q.getAll('v').map(s => { const [lat, lon] = s.split(',').map(Number); return { lat, lon }; })
+    .filter(v => Math.abs(v.lat) <= 90 && Math.abs(v.lon) <= 180);
+  loopChanged(true);
+  if (saved.length && vias.length) { restoreLoop(vias); saveHash(); }
 }
 prepare();
 window.addEventListener('hashchange', loadHash);

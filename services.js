@@ -117,9 +117,12 @@ export function surfaceOf(tags) {
   return 'trail';
 }
 
+// The server drops requests at once when too many arrive.
+const BUSY = /thread-priority/i;
 function explain(text) {
   if (/not.mapped|position not/i.test(text)) return 'Ein Punkt liegt zu weit von einem Weg entfernt. Bitte verschieben.';
   if (/island|no track/i.test(text)) return 'Zwischen diesen Punkten gibt es keine begehbare Verbindung. Erlaube eine höhere Schwierigkeit oder verschiebe einen Punkt.';
+  if (BUSY.test(text)) return 'Der Routing-Dienst ist gerade überlastet. Bitte in einer Minute nochmals versuchen.';
   if (/watchdog|timeout/i.test(text)) return 'Die Strecke ist zu lang für den Routing-Dienst. Setze Zwischenziele oder kürze die Route.';
   return null;
 }
@@ -133,7 +136,13 @@ export async function route(points, { avoid, sac }, signal) {
   for (const fresh of [false, true]) {
     const id = await loadProfile(fresh);
     signal.throwIfAborted();
-    const text = await fetch(`${BROUTER}?${params}&profile=${id}`, { signal }).then(r => r.text());
+    const ask = () => fetch(`${BROUTER}?${params}&profile=${id}`, { signal }).then(r => r.text());
+    let text = await ask();
+    if (BUSY.test(text)) {
+      await new Promise(done => setTimeout(done, 1500));
+      signal.throwIfAborted();
+      text = await ask();
+    }
     if (text.trimStart().startsWith('{')) return parse(JSON.parse(text));
     const reason = explain(text);
     if (reason) throw new Error(reason);
