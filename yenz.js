@@ -156,16 +156,51 @@ export async function findLoop(start, want, options, used, signal, onBest) {
   // Straight line to real way, before anything has been measured: avoiding asphalt costs detours.
   let stretch = { 0.3: 1.35, 1.5: 1.5 }[options.avoid] ?? 1.65, steep = 0.85;
   const height = await loadTerrain(start, want.distance / 2.4, signal);
-  const estimate = vias => {
-    const ring = [start, ...vias, start], heights = [];
+  const estimate = vias => estimatePath([start, ...vias, start]);
+  const estimatePath = ring => {
+    const heights = [];
     for (let i = 1; i < ring.length; i++) {
       const a = ring[i - 1], b = ring[i], steps = Math.max(1, Math.round(metres(a, b) / 60));
       for (let k = 0; k < steps; k++) {
         heights.push(height({ lat: a.lat + (b.lat - a.lat) * k / steps, lon: a.lon + (b.lon - a.lon) * k / steps }));
       }
     }
-    heights.push(height(start));
-    return { distance: outline(start, vias), ascent: climb(heights) };
+    heights.push(height(ring[ring.length - 1]));
+    return { distance: ring.slice(1).reduce((s, p, i) => s + metres(ring[i], p), 0), ascent: climb(heights) };
+  };
+
+  // Cuts a routed loop into legs between the places where it comes closest to its points. Those places
+  // lie on the way itself, so moving one of them only changes the two legs next to it.
+  const dissect = (vias, track) => {
+    const pts = track.points;
+    const at = [...new Set(vias.map(v => {
+      let near = 0;
+      for (let i = 1; i < pts.length; i++) if (metres(pts[i], v) < metres(pts[near], v)) near = i;
+      return near;
+    }))].filter(i => i > 0 && i < pts.length - 1).sort((a, b) => a - b);
+    const cuts = [0, ...at, pts.length - 1];
+    return {
+      nodes: cuts.map(i => ({ lat: pts[i].lat, lon: pts[i].lon })),
+      legs: cuts.slice(1).map((to, i) => pts[to].dist - pts[cuts[i]].dist),
+    };
+  };
+  // Moves one point of a routed loop or leaves it out, and predicts the result from the real legs.
+  const vary = ({ nodes, legs, track }) => {
+    if (nodes.length < 4) return null;
+    const i = 1 + Math.floor(Math.random() * (nodes.length - 2));
+    const spread = want.distance / 25 * (0.2 + Math.random());
+    const angle = Math.random() * 2 * Math.PI;
+    const drop = nodes.length > 4 && Math.random() < 0.15;
+    const middle = drop ? [] : [move(nodes[i], spread * Math.sin(angle), spread * Math.cos(angle))];
+    const before = estimatePath([nodes[i - 1], nodes[i], nodes[i + 1]]);
+    const after = estimatePath([nodes[i - 1], ...middle, nodes[i + 1]]);
+    const real = legs[i - 1] + legs[i];
+    const detour = Math.min(2.2, Math.max(1.15, real / before.distance));
+    return {
+      vias: [...nodes.slice(1, i), ...middle, ...nodes.slice(i + 1, -1)],
+      distance: track.distance - real + after.distance * detour,
+      ascent: track.ascent + (after.ascent - before.ascent) * steep,
+    };
   };
 
   const missD = d => Math.abs(d - want.distance) / want.distance;
@@ -183,18 +218,12 @@ export async function findLoop(start, want, options, used, signal, onBest) {
     for (let i = 0; i < SKETCHES; i++) {
       const vias = sketch(start, want.distance / stretch * (0.9 + Math.random() * 0.2));
       const e = estimate(vias);
-      ideas.push({ vias, e, cost: cost(e.distance * stretch, e.ascent * steep, usual + seen(vias) + 0.05) });
+      ideas.push({ vias, e, cost: cost(e.distance * stretch, e.ascent * steep, usual + seen(vias) + (round ? 0.2 : 0)) });
     }
-    // Variations of the best loops so far. Their result differs from the original by about what the estimate says.
     for (const t of [...tried].sort((a, b) => a.cost - b.cost).slice(0, 2)) {
       for (let i = 0; i < SKETCHES / 2; i++) {
-        const spread = want.distance / 60 * (0.3 + Math.random());
-        const shaken = t.vias.map(v => move(v, (Math.random() - 0.5) * 2 * spread, (Math.random() - 0.5) * 2 * spread));
-        const vias = resize(start, shaken, 0.75 + Math.random() * 0.5);
-        const e = estimate(vias);
-        const d = t.track.distance * e.distance / t.e.distance;
-        const a = t.track.ascent + (e.ascent - t.e.ascent) * steep;
-        ideas.push({ vias, e, cost: cost(d, a, t.extra + seen(vias)) });
+        const v = vary(t);
+        if (v) ideas.push({ vias: v.vias, e: estimate(v.vias), cost: cost(v.distance, v.ascent, t.extra) });
       }
     }
     ideas.sort((a, b) => a.cost - b.cost);
@@ -214,7 +243,7 @@ export async function findLoop(start, want, options, used, signal, onBest) {
         const track = await routeLoop(start, idea.vias, options, signal);
         const again = repeated(track.points), { trail, paved, unknown } = track.surfaces;
         const extra = again + dislike * (paved + 0.6 * unknown) / (trail + paved + unknown) + seen(idea.vias);
-        const done = { ...idea, track, extra, cost: cost(track.distance, track.ascent, extra) };
+        const done = { ...idea, ...dissect(idea.vias, track), track, extra, cost: cost(track.distance, track.ascent, extra) };
         done.good = missD(track.distance) <= 0.07 && again < 0.2
           && (want.ascent == null || Math.abs(track.ascent - want.ascent) <= Math.max(50, want.ascent * 0.12));
         done.again = again;
